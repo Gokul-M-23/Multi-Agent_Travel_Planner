@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Multi-Agent Travel Planner</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 24px; background: #0f172a; color: #e2e8f0; }
+    h1 { margin: 0 0 16px; font-size: 1.5rem; }
+    .controls { display: flex; gap: 10px; margin-bottom: 20px; }
+    input { flex: 1; padding: 12px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; font-size: 0.95rem; }
+    button { padding: 12px 20px; border: none; border-radius: 8px; background: #3b82f6; color: white; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .panel { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 14px; margin-bottom: 16px; }
+    .panel h2 { margin: 0 0 10px; font-size: 1rem; color: #93c5fd; display: flex; justify-content: space-between; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .log { max-height: 280px; overflow-y: auto; font-size: 0.85rem; line-height: 1.45; }
+    .event { padding: 6px 8px; margin-bottom: 6px; border-radius: 6px; background: #0f172a; border-left: 3px solid #475569; white-space: pre-wrap; word-break: break-word; }
+    .event.tool_call { border-left-color: #f59e0b; }
+    .event.tool_result { border-left-color: #10b981; }
+    .event.thought { border-left-color: #60a5fa; }
+    .event.error { border-left-color: #ef4444; color: #fca5a5; }
+    .final-box { white-space: pre-wrap; line-height: 1.6; font-size: 0.95rem; }
+  </style>
+</head>
+<body>
+  <h1>Multi-Agent Travel Planner (NVIDIA NIM)</h1>
+  <div class="controls">
+    <input id="prompt" value="Plan a 3-night trip from Chennai to Goa (2026-12-20 to 2026-12-23) for 2 guests. Morning flights preferred. Total budget is 30000 INR." />
+    <button id="runBtn" onclick="startPlan()">Plan Trip</button>
+  </div>
+
+  <div class="panel">
+    <h2>Supervisor Agent <span id="supStatus">Idle</span></h2>
+    <div id="supLog" class="log"></div>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <h2>Flight Agent <span id="fltStatus">Idle</span></h2>
+      <div id="fltLog" class="log"></div>
+    </div>
+    <div class="panel">
+      <h2>Hotel Agent <span id="htlStatus">Idle</span></h2>
+      <div id="htlLog" class="log"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Final Trip Plan</h2>
+    <div id="finalPlan" class="final-box">Waiting for trip request...</div>
+  </div>
+
+  <script>
+    let es = null;
+
+    function addLog(containerId, cls, text) {
+      const el = document.getElementById(containerId);
+      const div = document.createElement("div");
+      div.className = `event ${cls}`;
+      div.textContent = text;
+      el.appendChild(div);
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function startPlan() {
+      if (es) es.close();
+      const prompt = document.getElementById("prompt").value.trim();
+      if (!prompt) return;
+
+      ["supLog", "fltLog", "htlLog"].forEach(id => document.getElementById(id).innerHTML = "");
+      document.getElementById("finalPlan").textContent = "Planning...";
+      document.getElementById("runBtn").disabled = true;
+
+      es = new EventSource(`/api/plan?prompt=${encodeURIComponent(prompt)}`);
+      es.onmessage = (e) => {
+        const ev = JSON.parse(e.data);
+        const map = {
+          "Supervisor Agent": ["supLog", "supStatus"],
+          "Flight Agent": ["fltLog", "fltStatus"],
+          "Hotel Agent": ["htlLog", "htlStatus"],
+        };
+
+        if (ev.agent === "system") {
+          document.getElementById("finalPlan").textContent = ev.text;
+          document.getElementById("runBtn").disabled = false;
+          es.close();
+          return;
+        }
+
+        const [logId, statusId] = map[ev.agent] || [];
+        if (!logId) return;
+
+        if (ev.type === "step") {
+          document.getElementById(statusId).textContent = `Step ${ev.step}/${ev.max_steps}`;
+        } else if (ev.type === "thought") {
+          addLog(logId, "thought", ev.text);
+        } else if (ev.type === "tool_call") {
+          addLog(logId, "tool_call", `-> ${ev.tool}(${JSON.stringify(ev.input)})`);
+        } else if (ev.type === "tool_result") {
+          addLog(logId, "tool_result", `<- ${ev.tool}: ${JSON.stringify(ev.output)}`);
+        } else if (ev.type === "done") {
+          document.getElementById(statusId).textContent = "Done";
+        } else if (ev.type === "error") {
+          document.getElementById(statusId).textContent = "Error";
+          addLog(logId, "error", ev.text);
+        }
+      };
+
+      es.onerror = () => {
+        document.getElementById("runBtn").disabled = false;
+        es.close();
+      };
+    }
+  </script>
+</body>
+</html>
